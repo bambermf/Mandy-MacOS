@@ -1099,7 +1099,13 @@ def check(game: str, full: bool, *, jobs: int | None = None) -> dict:
         elif os.path.getsize(p) != info["size"]:
             print(f"  wrong size  {rel}"); bad += 1
     if bad:
-        fail(f"{bad} file(s) missing or different. Use a complete, unmodified copy of version {v['version']}.")
+        # A package still downloading is complete for the stages that only read one archive. The
+        # shaders stage reads shaders.rpf alone; a stage that needs another file fails on its own,
+        # by name, when it opens it. Off by default: a full build still wants the whole copy.
+        if not os.environ.get("LEONIDA_ALLOW_INCOMPLETE"):
+            fail(f"{bad} file(s) missing or different. Use a complete, unmodified copy of version {v['version']}.")
+        log(f"check: {bad} file(s) missing or different -- continuing (LEONIDA_ALLOW_INCOMPLETE=1); "
+            "a stage that needs one of them will fail when it opens it")
     if full:
         job_args = [] if jobs is None else ["--jobs", str(jobs)]
         py("manifest.py", "verify", game, "--manifest",
