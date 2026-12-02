@@ -105,6 +105,9 @@ def transform(g, out, body, tail):
     i_exit = b.index("%loop_exit = OpLabel")
     switch = b[i_sw]
     blocks = b[i_sw + 1:i_def]
+    # %x_bar has exactly one producer, s_barrier (rdna2spirv.py:8840). A segment that never sets it means no
+    # lane can be waiting at a workgroup barrier, so the round-end rendezvous is dead weight (see below).
+    has_bar = any("OpStore %x_bar %true" in l for l in blocks)
     for l in blocks:
         if l.startswith(("OpControlBarrier", "OpReturn", "OpKill", "OpTerminateInvocation", "OpEmitMeshTasksEXT")):
             raise ValueError("lane pairs: a segment holds " + l.split()[0])
@@ -209,29 +212,36 @@ def transform(g, out, body, tail):
     L += ["%pl_w01 = OpLogicalOr %bool %pl_ew0 %pl_ew1",
           f"%pl_any = OpGroupNonUniformAny %bool {c(3)} %pl_w01",
           "OpBranch %pl_ic", "%pl_ic = OpLabel", "OpBranchConditional %pl_any %pl_ih %pl_ix", "%pl_ix = OpLabel"]
-    for s in (0, 1):
-        sl = SUFFIX if s else ""
-        L += [f"%pl_fd{s} = OpLoad %bool %done{sl}", f"%pl_fb{s} = OpLoad %bool %x_bar{sl}",
-              f"%pl_fnd{s} = OpLogicalNot %bool %pl_fd{s}", f"%pl_fnb{s} = OpLogicalNot %bool %pl_fb{s}",
-              f"%pl_fw{s} = OpLogicalAnd %bool %pl_fnd{s} %pl_fnb{s}",
-              f"%pl_c0{s} = OpSelect %uint %pl_fnd{s} {c(1)} {c(0)}", f"%pl_c1{s} = OpSelect %uint %pl_fw{s} {c(1)} {c(0)}"]
-    L += ["%pl_c0 = OpIAdd %uint %pl_c00 %pl_c01", "%pl_c1 = OpIAdd %uint %pl_c10 %pl_c11",
-          f"%pl_os = OpUMod %uint %pl_otv {c(3)}", f"%pl_os0 = OpIMul %uint %pl_os {c(2)}",
-          f"%pl_os1 = OpIAdd %uint %pl_os0 {c(x_sched)}", f"%pl_os2 = OpIAdd %uint %pl_os1 {c(1)}",
-          "%pl_op0 = OpAccessChain %_ptr_WG_uint_x %x_buf %pl_os1", "%pl_op1 = OpAccessChain %_ptr_WG_uint_x %x_buf %pl_os2",
-          f"%pl_oa0 = OpAtomicIAdd %uint %pl_op0 {c(2)} {c(0)} %pl_c0",
-          f"%pl_oa1 = OpAtomicIAdd %uint %pl_op1 {c(2)} {c(0)} %pl_c1",
-          "OpBranch %pl_oc", "%pl_oc = OpLabel", f"OpControlBarrier {c(2)} {c(2)} {c(0x948)}",
-          "%pl_or0 = OpLoad %uint %pl_op0", "%pl_or1 = OpLoad %uint %pl_op1",
-          f"%pl_rel = OpIEqual %bool %pl_or1 {c(0)}", "%pl_nrel = OpLogicalNot %bool %pl_rel"]
-    for s in (0, 1):
-        sl = SUFFIX if s else ""
-        L += [f"%pl_xb{s} = OpLoad %bool %x_bar{sl}", f"%pl_xb2{s} = OpLogicalAnd %bool %pl_xb{s} %pl_nrel",
-              f"OpStore %x_bar{sl} %pl_xb2{s}"]
-    L += [f"%pl_ot1 = OpIAdd %uint %pl_otv {c(1)}", "OpStore %pl_ot %pl_ot1",
-          f"%pl_fin = OpIEqual %bool %pl_or0 {c(0)}", "OpBranchConditional %pl_fin %pl_ox %pl_oh", "%pl_ox = OpLabel"]
+    if has_bar:
+        for s in (0, 1):
+            sl = SUFFIX if s else ""
+            L += [f"%pl_fd{s} = OpLoad %bool %done{sl}", f"%pl_fb{s} = OpLoad %bool %x_bar{sl}",
+                  f"%pl_fnd{s} = OpLogicalNot %bool %pl_fd{s}", f"%pl_fnb{s} = OpLogicalNot %bool %pl_fb{s}",
+                  f"%pl_fw{s} = OpLogicalAnd %bool %pl_fnd{s} %pl_fnb{s}",
+                  f"%pl_c0{s} = OpSelect %uint %pl_fnd{s} {c(1)} {c(0)}", f"%pl_c1{s} = OpSelect %uint %pl_fw{s} {c(1)} {c(0)}"]
+        L += ["%pl_c0 = OpIAdd %uint %pl_c00 %pl_c01", "%pl_c1 = OpIAdd %uint %pl_c10 %pl_c11",
+              f"%pl_os = OpUMod %uint %pl_otv {c(3)}", f"%pl_os0 = OpIMul %uint %pl_os {c(2)}",
+              f"%pl_os1 = OpIAdd %uint %pl_os0 {c(x_sched)}", f"%pl_os2 = OpIAdd %uint %pl_os1 {c(1)}",
+              "%pl_op0 = OpAccessChain %_ptr_WG_uint_x %x_buf %pl_os1", "%pl_op1 = OpAccessChain %_ptr_WG_uint_x %x_buf %pl_os2",
+              f"%pl_oa0 = OpAtomicIAdd %uint %pl_op0 {c(2)} {c(0)} %pl_c0",
+              f"%pl_oa1 = OpAtomicIAdd %uint %pl_op1 {c(2)} {c(0)} %pl_c1",
+              "OpBranch %pl_oc", "%pl_oc = OpLabel", f"OpControlBarrier {c(2)} {c(2)} {c(0x948)}",
+              "%pl_or0 = OpLoad %uint %pl_op0", "%pl_or1 = OpLoad %uint %pl_op1",
+              f"%pl_rel = OpIEqual %bool %pl_or1 {c(0)}", "%pl_nrel = OpLogicalNot %bool %pl_rel"]
+        for s in (0, 1):
+            sl = SUFFIX if s else ""
+            L += [f"%pl_xb{s} = OpLoad %bool %x_bar{sl}", f"%pl_xb2{s} = OpLogicalAnd %bool %pl_xb{s} %pl_nrel",
+                  f"OpStore %x_bar{sl} %pl_xb2{s}"]
+        L += [f"%pl_ot1 = OpIAdd %uint %pl_otv {c(1)}", "OpStore %pl_ot %pl_ot1",
+              f"%pl_fin = OpIEqual %bool %pl_or0 {c(0)}", "OpBranchConditional %pl_fin %pl_ox %pl_oh", "%pl_ox = OpLabel"]
+    else:
+        # No segment sets %x_bar (its only producer is s_barrier, rdna2spirv.py:8840), so no lane can be
+        # waiting at a barrier: the counts are all zero, %pl_fin is always true, and the round-end workgroup
+        # rendezvous can only cost time. The loop already leaves on the subgroup vote at %pl_ic.
+        L += ["OpBranch %pl_ox", "%pl_ox = OpLabel"]
     L += epi_shared + slot(epi_slot, 0) + slot(epi_slot, 1)
     new_fn = fn[:2] + L
     new_out = head + new_fn
-    g.lane_pairs = {"threads": threads, "lanes": lanes, "cases": len(cases.split()) // 2}
+    g.lane_pairs = {"threads": threads, "lanes": lanes, "cases": len(cases.split()) // 2,
+                    "round_barrier": has_bar}
     return new_out, [], "\n".join(("         " + l if " = OpLabel" not in l else l) for l in epi_end) + "\n"
